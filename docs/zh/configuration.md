@@ -35,6 +35,7 @@
 | --- | --- | --- |
 | `enable_iptables` | `true` | 是否启用内置 iptables 规则（把发往本机 `53` 端口的 DNS 查询重定向到 AdGuardHome）。设为 `false` 时模块只运行 AdGuardHome，需要自行将系统或代理的 DNS 指向 `127.0.0.1:5591` |
 | `block_ipv6_dns` | `true` | 阻断 IPv6 的 DNS 请求（`REJECT`）。仅在 `enable_iptables=true` 时生效；设为 `false` 时改为把 IPv6 的 DNS 劫持到 AdGuardHome（需要系统支持 IPv6 NAT，否则自动跳过） |
+| `block_dot_dns` | `false` | 拒绝出站 DNS-over-TLS（TCP/UDP `853`，含 DoQ），避免应用绕开 53 端口直接用加密 DNS。仅 `enable_iptables=true` 时生效，且会放行 AdGuardHome 自身（它的上游也可能是 `tls://`）；**开启前必须先关闭「私人 DNS」**，否则设备会直接失去 DNS |
 | `redir_port` | `5591` | DNS 重定向端口，须与 `AdGuardHome.yaml` 中的 `dns.port` 一致 |
 | `startup_timeout` | `120` | 应用 iptables 前等待 DNS 监听就绪的最长秒数；超时会跳过 iptables 以保证设备正常联网，详见 [故障排查](troubleshooting.md#状态显示-iptables-已跳过监听超时) |
 | `adg_user` / `adg_group` | `root` / `net_raw` | 运行 AdGuardHome 的用户与用户组；iptables 规则会跳过该用户，避免 AdGuardHome 自身的查询被重定向 |

@@ -22,6 +22,8 @@
 
 Private DNS (DoT / DoH) uses ports 853 / 443 and never touches port 53, so the module's iptables redirect cannot take over those queries and ad blocking stops working. Turn it off in **Settings -> Network & Internet -> Advanced -> Private DNS** so system DNS goes back to port 53.
 
+To close that bypass entirely, set `block_dot_dns` to `true` in `settings.conf`: the module then refuses outbound `853` (DoT / DoQ) and forces those apps back to port 53. **Turn Private DNS off first** — it uses 853 itself, so enabling this with Private DNS on takes DNS down completely.
+
 ### **Q: I forgot the AdGuardHome panel password. What do I do?**
 
 **A:**
