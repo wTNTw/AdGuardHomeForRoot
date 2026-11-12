@@ -34,6 +34,12 @@ function log() {
   timestamp=$(date "+%Y-%m-%d %H:%M:%S")
   local str
   [ "$language" = "en" ] && str="$timestamp $1" || str="$timestamp $2"
+  # history.log has no upper bound by design (one line per state change, forever)
+  # and the web UI pulls it into a view, so cap it at 256 KiB. bin.log already
+  # rotates on every start.
+  if [ -f "$AGH_DIR/history.log" ] && [ "$(wc -c <"$AGH_DIR/history.log")" -ge 262144 ]; then
+    mv -f "$AGH_DIR/history.log" "$AGH_DIR/history.log.bak"
+  fi
   echo "$str" | tee -a "$AGH_DIR/history.log"
 }
 
