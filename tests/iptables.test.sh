@@ -41,26 +41,30 @@ cat > "$WORK/bin/iptables-stub" <<'STUB'
 name=$(basename "$0")
 [ -n "${STUB_LOG:-}" ] && printf '%s %s\n' "$name" "$*" >> "$STUB_LOG"
 # drop the -w <n> wait flag, it carries no meaning for the emulation
+table=filter
 args=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -w) shift 2 ;;
+    -t) table=$2; shift 2 ;;
     *) args="$args $1"; shift ;;
   esac
 done
+key() { echo "$STUB_STATE/$name.$table.$1"; }
 # shellcheck disable=SC2086
 set -- $args
 while [ $# -gt 0 ]; do
   case "$1" in
-    -N) touch "$STUB_STATE/$(basename "$0").$2"; exit 0 ;;
-    -X) rm -f "$STUB_STATE/$(basename "$0").$2"; exit 0 ;;
+    -N) : > "$(key "$2")"; exit 0 ;;
+    -X) rm -f "$(key "$2")"; exit 0 ;;
     -C) exit "${STUB_CHECK_RC:-0}" ;;
     -L)
       # `-L OUTPUT -n --line-numbers` lists jumps; there are none here.
       case "${2:-}" in
-        OUTPUT|""|-*) exit 0 ;;
+        OUTPUT|DROP|ACCEPT|RETURN|-*|FRAG) exit 0 ;;
+        "") [ -f "$(key filter)" ] ;;
       esac
-      [ -f "$STUB_STATE/$(basename "$0").$2" ] && exit 0 || exit 1
+      [ -f "$(key "$2")" ] && exit 0 || exit 1
       ;;
   esac
   shift
@@ -96,6 +100,7 @@ adg_user=root
 adg_group=net_raw
 ignore_dest_list=""
 ignore_src_list=""
+block_dot_dns=false
 timezone="Asia/Shanghai"
 readonly AGH_DIR="__WORK__/agh"
 readonly BIN_DIR="$AGH_DIR/bin"
@@ -180,9 +185,39 @@ check "no QUIC chain is created" "! grep -q 'AGH_SNI_QUIC' '$WORK/log'"
 echo
 echo "=== scenario 4: disable removes every chain it owns"
 run disable 0
-for c in AGH_SNI AGH_SNI6 AGH_SNI_QUIC AGH_SNI_QUIC6; do
+for c in AGH_SNI AGH_SNI6 AGH_SNI_QUIC AGH_SNI_QUIC6 ADGUARD_BLOCK_DOT ADGUARD_BLOCK_DOT6; do
   check "disable deletes $c" "grep -q -- '-X $c' '$WORK/log'"
+  # ...in the filter table: -X against the wrong table is a silent no-op,
+  # which is exactly the bug this second assertion exists to catch.
+  check "$c is gone from the filter table" "[ ! -f '$WORK/state/iptables.filter.$c' ] && [ ! -f '$WORK/state/ip6tables.filter.$c' ]"
 done
+
+echo
+echo "=== scenario 5: block_dot_dns=true"
+sed -i 's/^block_dot_dns=.*/block_dot_dns=true/' "$WORK/agh/settings.conf"
+rm -f "$WORK/state"/*
+run enable 1
+dot_owner=$(grep -n -- "-A ADGUARD_BLOCK_DOT -m owner --uid-owner root --gid-owner net_raw -j RETURN" "$WORK/log" | head -1 | cut -d: -f1)
+dot_tcp=$(grep -n -- "-A ADGUARD_BLOCK_DOT -p tcp --dport 853 -j REJECT --reject-with tcp-reset" "$WORK/log" | head -1 | cut -d: -f1)
+dot_udp=$(grep -n -- "-A ADGUARD_BLOCK_DOT -p udp --dport 853 -j REJECT --reject-with icmp-port-unreachable" "$WORK/log" | head -1 | cut -d: -f1)
+check "the resolver is exempt from the DoT block" "[ -n '$dot_owner' ]"
+check "outbound DoT on tcp/853 is reset" "[ -n '$dot_tcp' ]"
+check "outbound DoT on udp/853 is refused" "[ -n '$dot_udp' ]"
+check "the exemption comes first" "[ -n '$dot_owner' ] && [ -n '$dot_tcp' ] && [ '$dot_owner' -lt '$dot_tcp' ]"
+check "tcp and udp are hooked in OUTPUT" "grep -q -- '-I OUTPUT 1 ! -o lo -p tcp --dport 853 -j ADGUARD_BLOCK_DOT' '$WORK/log' && grep -q -- '-I OUTPUT 1 ! -o lo -p udp --dport 853 -j ADGUARD_BLOCK_DOT' '$WORK/log'"
+check "IPv6 uses the icmp6 reject type" "grep -q -- '-A ADGUARD_BLOCK_DOT6 -p udp --dport 853 -j REJECT --reject-with icmp6-port-unreachable' '$WORK/log'"
+
+run check 0
+check "check accepts the DoT chain while the option is on" "[ $? -eq 0 ]"
+
+echo
+echo "=== scenario 6: block_dot_dns turned back off"
+sed -i 's/^block_dot_dns=.*/block_dot_dns=false/' "$WORK/agh/settings.conf"
+run check 0
+check "check reports the leftover chain" "[ $? -ne 0 ]"
+run enable 1
+check "enable takes the leftover chain down" "grep -q -- '-X ADGUARD_BLOCK_DOT' '$WORK/log'"
+check "the DoT chains really are gone" "[ ! -f '$WORK/state/iptables.filter.ADGUARD_BLOCK_DOT' ] && [ ! -f '$WORK/state/ip6tables.filter.ADGUARD_BLOCK_DOT6' ]"
 
 echo
 echo "$pass passed, $fail failed"
