@@ -1,24 +1,16 @@
 # Changelog
 
-- 更新通道按架构分流：arm64 继续使用 `version.json`，armv7 使用新增的 `version-armv7.json`，打包时将该架构的地址写入安装包内的 `module.prop`；此前每次「更新」都把 arm64 包推给 armv7 设备（现在会被安装脚本拒绝）。旧版安装的 armv7 模块需手动安装一次 armv7 包以切换到正确通道
-- Per-architecture update channel: arm64 keeps `version.json`, armv7 uses the new `version-armv7.json`, and packaging stamps that address into the package's own `module.prop`. Previously every armv7 device was offered the arm64 build on update (the installer now refuses it). armv7 modules installed by an older version need one manual armv7 install to move to the right channel
-- 修复「停止核心」被看门狗撤销：手动停止现在会写入 `/data/adb/agh/.stopped` 标记，看门狗（`watchdog_interval`，默认 60 秒）不再把核心拉回来；点「启动核心」、重启设备或升级模块会清除该标记
-- Fix "Stop Core" being undone by the watchdog: a manual stop now writes a `/data/adb/agh/.stopped` marker and the watchdog (`watchdog_interval`, 60s by default) leaves the core down; "Start Core", a reboot or an upgrade clears it
-- 修复卸载后设备断网：卸载脚本先停核心、删除全部 iptables 规则、结束后台助手进程，再删除 `/data/adb/agh`；后台助手（inotify 监听与看门狗）增加了 SIGKILL 兜底——此前 `kill` 杀不掉阻塞在 `sleep` 里的看门狗，重复实例会一直堆积
-- Fix the device losing DNS after uninstalling: the uninstall script now stops the core, removes every iptables rule and terminates the background helpers before deleting `/data/adb/agh`; the helpers are also finished off with SIGKILL, because `kill` never reached a watchdog blocked in `sleep`, so duplicates kept piling up
-- 开机流程改用 `ensure`：软重启后仍在运行的核心会被直接接管，丢失的劫持规则在启动这一跳就补回，不再等第一次看门狗检查；启动前的助手进程清理也提前到状态修复之前
-- Boot now goes through `ensure`: a core that survived a userspace restart is adopted as it is, and a lost hijack is repaired in that same pass instead of waiting for the first watchdog tick; the helper sweep happens before the state repair
-- 修复 `iptables.sh check` 漏检 IPv6 劫持链（`block_ipv6_dns=false` 时）：看门狗此前对已被清空的 `ADGUARD_REDIRECT_DNS6` 视而不见，IPv6 解析会静默绕过 AdGuardHome
-- Fix `iptables.sh check` skipping the IPv6 hijack chain (with `block_ipv6_dns=false`): the watchdog used to look straight past a flushed `ADGUARD_REDIRECT_DNS6`, letting IPv6 resolution bypass AdGuardHome silently
-- `settings.conf` 缺键不再静默降级：升级保留的旧配置缺少 `enable_iptables`、`block_ipv6_dns`、`redir_port`、`adg_user`、`adg_group`、`timezone` 等键时按默认值处理（此前缺失 `timezone` 会让 `history.log` 记录 UTC 时间，缺失 `redir_port` 会让劫持永远等不到监听就绪）
-- A missing key in `settings.conf` no longer degrades silently: kept-from-old-version configs fall back to the documented defaults for `enable_iptables`, `block_ipv6_dns`, `redir_port`, `adg_user`, `adg_group`, `timezone` and friends (a missing `timezone` used to log `history.log` in UTC, a missing `redir_port` used to wait out the listener timeout on every boot)
-- 状态变更加锁：`start` / `stop` / `reload` 串行执行，`ensure` 遇到占用直接跳过；两个 `start` 并发时不再出现「失败的那个把成功者的 iptables 链拆掉」
-- State changes are serialised: `start` / `stop` / `reload` queue up and `ensure` skips its turn; two concurrent starts can no longer leave the loser tearing down the winner's iptables chain
-- 模块管理页：日志渲染先转义再高亮（日志内容来自第三方规则列表，而该页面持有 root 执行桥）；「保存并应用」现在真的重新应用规则、缺少的键会追加写入、端口与用户名校验后才落盘；切换界面语言不再清空已加载的日志；版本号只查询一次
-- Module web UI: log rendering escapes before highlighting (log lines come from third-party rule lists and this page holds a root exec bridge); "Save & apply" now re-applies the rules, appends keys missing from an old `settings.conf` and validates the port and user names before writing; switching the UI language no longer wipes the loaded log; the version string is fetched once
-- 安装器校验安装包架构：armv7 设备通过 root 管理器「更新」拿到 arm64 包时会直接报错并提示应下载的版本，而不是装完后核心无法执行
-- The installer validates the package architecture: an armv7 device that updates through the root manager gets a clear error naming the right download, instead of a module whose core cannot exec
-- 调试包补齐排查所需信息：`filter` 表（`ADGUARD_BLOCK_DNS`、`AGH_SNI`/`AGH_SNI6`）、NFQUEUE 监听者、模块标记文件（`disable`、`.stopped`），核心进程改为按 `/proc` 扫描；「本地打开日志」会把文件复制到 `/sdcard/Download` 再打开
-- The debug bundle now carries what the reports need: the `filter` table (`ADGUARD_BLOCK_DNS`, `AGH_SNI`/`AGH_SNI6`), the NFQUEUE listeners, the module markers (`disable`, `.stopped`) and a `/proc`-based resolver process list; "Open log locally" copies the file to `/sdcard/Download` first
-- 文档：补充 `watchdog_interval` 参数、手动停止语义、卸载与升级时的行为、架构校验说明；中文/英文同步
-- Docs: documented `watchdog_interval`, the manual-stop semantics, uninstall/upgrade behaviour and the architecture check, in both Chinese and English
+- 适配 SNI 版核心（`liuzq2002/AdguardHome-Mod`）的入队约定：`AGH_SNI`/`AGH_SNI6` 链现在先放行核心自身流量（否则它的 DoH 上游会被排回自己的队列），再放行纯 ACK，只有带载荷的数据段才进 NFQUEUE。实测手机侧 443 端口约 75% 的包不再进入用户态（`owner 400 / ACK 351 / NFQUEUE 256`）
+- Adapt to the packet-queue contract of the SNI core (`liuzq2002/AdguardHome-Mod`): `AGH_SNI`/`AGH_SNI6` now let the core's own traffic through first (its DoH upstreams were being queued back to itself), then pure ACKs, and only segments that carry a payload reach NFQUEUE. Measured on a phone: about 75% of the packets on port 443 no longer leave the kernel (`owner 400 / ACK 351 / NFQUEUE 256`)
+- 新增 `sni_filter.drop_quic` 支持：该字段在核心侧只是描述性的（核心日志明确写「由运维脚本决定」），所以模块现在会为被检查的端口拒绝 UDP（`AGH_SNI_QUIC`/`AGH_SNI_QUIC6`，双栈 `REJECT`，内核不支持时回退 `DROP`），并在关闭该选项时自动拆除
+- Add `sni_filter.drop_quic` support: the field is descriptive on the core side (it logs that the operator's script decides), so the module now rejects UDP on the inspected ports (`AGH_SNI_QUIC`/`AGH_SNI_QUIC6`, `REJECT` for both families with a `DROP` fallback) and tears the rules down again when the option is turned off
+- 核心启动参数加 `--no-check-update`：面板里的「发现新版本」会把官方版覆盖到打过补丁的核心上，SNI 过滤随之消失（核心作者自己的部署说明里就提醒过这一点）
+- The core is now started with `--no-check-update`: the panel's "new version available" notice replaces a patched core with the official build and SNI filtering disappears with it (the fork's own deployment notes warn about exactly this)
+- `sni_chain_is_complete` 会校验上述两条放行规则，避免守护进程把「只缺放行规则」的链判成完整而永远不补，或反过来反复重建
+- `sni_chain_is_complete` verifies both exclusions, so a chain that is merely missing them is not mistaken for complete, and a correct chain is not rebuilt on every watchdog tick
+- 新增 `keep_custom_core`（默认 `false`）：设为 `true` 后升级模块不再覆盖 `bin/AdGuardHome`，自编译/换装的核心不会被模块更新悄悄换成官方版
+- New `keep_custom_core` (`false` by default): when set to `true` an upgrade no longer overwrites `bin/AdGuardHome`, so a self-built or swapped-in core survives module updates
+- `history.log` 达到 256 KiB 后轮转为 `.bak`，不再无限增长（模块管理页会读取该文件）
+- `history.log` rotates to `.bak` at 256 KiB instead of growing without bound (the module web UI loads that file)
+- 新增 `tests/iptables.test.sh`：用桩替换 iptables，断言 SNI 链规则的内容与顺序、`drop_quic` 行为，以及 `disable` 会拆掉所有自定义链；CI 一并执行
+- New `tests/iptables.test.sh`: iptables is stubbed out and the test pins the content and order of the SNI chain rules, the `drop_quic` behaviour, and that `disable` removes every chain this module owns; CI runs it too

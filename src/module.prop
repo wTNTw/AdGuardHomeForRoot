@@ -1,7 +1,7 @@
 id=AdGuardHome
 name=AdGuardHome for Root
-version=20261030
-versionCode=56
+version=20261112
+versionCode=57
 author=twoone3
 description=none
 updateJson=https://raw.githubusercontent.com/wTNTw/AdGuardHomeForRoot/main/version.json
