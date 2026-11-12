@@ -67,16 +67,35 @@ unzip -o "$ZIPFILE" "service.sh" -d "$MODPATH" >/dev/null 2>&1
 unzip -o "$ZIPFILE" "uninstall.sh" -d "$MODPATH" >/dev/null 2>&1
 unzip -o "$ZIPFILE" "webroot/*" -d "$MODPATH" >/dev/null 2>&1
 
+# A user may be running a patched core (the SNI fork, a self-built binary) in
+# bin/AdGuardHome. That file lives inside the module, so an upgrade would silently
+# replace it and the feature they installed it for would disappear; the fork's own
+# deployment notes tell people to re-deploy after every module update. Let them
+# opt out instead: the key is read from the settings.conf that an upgrade keeps.
+keep_custom_core() {
+  local value
+  [ -f "$AGH_DIR/settings.conf" ] || return 1
+  value=$(sed -n 's/^keep_custom_core=//p' "$AGH_DIR/settings.conf" 2>/dev/null | tr -d ' \t\r' | tail -n 1)
+  [ "$value" = "true" ]
+}
+
 extract_keep_config() {
   info "- 🌈 Keeping old configuration files..." "- 🌈 保留原来的配置文件..."
   info "- 📜 Extracting script files..." "- 📜 正在解压脚本文件..."
   unzip -o "$ZIPFILE" "scripts/*" -d $AGH_DIR >/dev/null 2>&1 || {
     error "- ❌ Failed to extract scripts!" "- ❌ 解压脚本文件失败！"
   }
-  info "- 🛠️ Extracting binary files except configuration..." "- 🛠️ 正在解压二进制文件（不包括配置文件）..."
-  unzip -o "$ZIPFILE" "bin/*" -x "bin/AdGuardHome.yaml" -d $AGH_DIR >/dev/null 2>&1 || {
-    error "- ❌ Failed to extract binary files!" "- ❌ 解压二进制文件失败！"
-  }
+  if keep_custom_core; then
+    info "- 🧩 Keeping the custom core in bin/AdGuardHome..." "- 🧩 保留自定义的 bin/AdGuardHome 核心..."
+    unzip -o "$ZIPFILE" "bin/*" -x "bin/AdGuardHome.yaml" "bin/AdGuardHome" -d $AGH_DIR >/dev/null 2>&1 || {
+      error "- ❌ Failed to extract binary files!" "- ❌ 解压二进制文件失败！"
+    }
+  else
+    info "- 🛠️ Extracting binary files except configuration..." "- 🛠️ 正在解压二进制文件（不包括配置文件）..."
+    unzip -o "$ZIPFILE" "bin/*" -x "bin/AdGuardHome.yaml" -d $AGH_DIR >/dev/null 2>&1 || {
+      error "- ❌ Failed to extract binary files!" "- ❌ 解压二进制文件失败！"
+    }
+  fi
   info "- 🚫 Skipping configuration file extraction..." "- 🚫 跳过解压配置文件..."
 }
 
