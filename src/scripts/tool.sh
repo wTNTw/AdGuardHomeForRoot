@@ -168,7 +168,12 @@ start_adguardhome() {
   fi
 
   # run binary
-  busybox setuidgid "$adg_user:$adg_group" "$BIN_DIR/AdGuardHome" >"$AGH_DIR/bin.log" 2>&1 &
+  #
+  # --no-check-update: with the SNI fork installed, the panel's update notice is a
+  # trap. Accepting it downloads the official build over the patched one and SNI
+  # filtering disappears; the fork's own deployment notes warn about exactly
+  # that. Module updates keep coming through the root manager as before.
+  busybox setuidgid "$adg_user:$adg_group" "$BIN_DIR/AdGuardHome" --no-check-update >"$AGH_DIR/bin.log" 2>&1 &
   adg_pid=$!
 
   # A launch that loses the port race dies within milliseconds, so wait for a
