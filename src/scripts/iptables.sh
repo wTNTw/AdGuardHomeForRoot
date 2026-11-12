@@ -146,6 +146,94 @@ disable_ipv6_iptables() {
 }
 
 # ---------------------------------------------------------------------------
+# DNS-over-TLS blocking (block_dot_dns)
+#
+# Port 53 is redirected to AdGuard Home, but an app that speaks DoT to a resolver
+# on 853 never touches it and silently bypasses every rule. Blocking 853 (and the
+# DoQ port, same number) pushes those clients back to plain DNS, which is
+# hijacked.
+#
+# Off by default, and it has a sharp edge worth knowing: Android's Private DNS
+# also uses 853, so turning this on while Private DNS is active makes the device
+# lose DNS instead of falling back. The docs say to turn Private DNS off anyway;
+# this setting just makes forgetting it visible.
+#
+# The resolver's own traffic is exempted: its upstream may legitimately be a DoT
+# server (tls://1.1.1.1), and blocking that would take DNS down with it.
+#
+# REJECT rather than DROP: a refused SYN makes the client fall back immediately, a
+# dropped one leaves it waiting out the connect timeout.
+# ---------------------------------------------------------------------------
+DOT_CHAIN="ADGUARD_BLOCK_DOT"
+DOT_CHAIN6="ADGUARD_BLOCK_DOT6"
+
+# Is the protocol/port pair refused, in either shape (REJECT preferred, DROP when
+# the kernel lacks the reject type)?
+dot_reject_present() {  # $1 = cmd, $2 = chain, $3 = proto, $4 = reject type
+  $1 -t filter -C "$2" -p "$3" --dport 853 -j REJECT --reject-with "$4" >/dev/null 2>&1 && return 0
+  $1 -t filter -C "$2" -p "$3" --dport 853 -j DROP >/dev/null 2>&1 && return 0
+  return 1
+}
+
+dot_chain_is_complete() {  # $1 = cmd, $2 = chain, $3 = udp reject type
+  local cmd=$1 chain=$2 udp_reject=$3
+
+  $cmd -t filter -C "$chain" -m owner --uid-owner $adg_user --gid-owner $adg_group \
+    -j RETURN >/dev/null 2>&1 || return 1
+  dot_reject_present "$cmd" "$chain" tcp tcp-reset || return 1
+  dot_reject_present "$cmd" "$chain" udp "$udp_reject" || return 1
+  $cmd -t filter -C OUTPUT '!' -o lo -p tcp --dport 853 -j "$chain" >/dev/null 2>&1 || return 1
+  $cmd -t filter -C OUTPUT '!' -o lo -p udp --dport 853 -j "$chain" >/dev/null 2>&1 || return 1
+  return 0
+}
+
+dot_add_reject() {  # $1 = cmd, $2 = chain, $3 = proto, $4 = reject type
+  $1 -t filter -A "$2" -p "$3" --dport 853 -j REJECT --reject-with "$4" 2>/dev/null && return 0
+  log "REJECT --reject-with $4 unavailable, falling back to DROP on $3/853" \
+    "REJECT --reject-with $4 不可用，$3/853 回退到 DROP"
+  $1 -t filter -A "$2" -p "$3" --dport 853 -j DROP
+}
+
+enable_dot_chain() {  # $1 = cmd, $2 = chain, $3 = udp reject type
+  local cmd=$1 chain=$2 udp_reject=$3
+
+  if dot_chain_is_complete "$cmd" "$chain" "$udp_reject"; then
+    log "$chain chain already exists" "$chain 链已经存在"
+    return 0
+  fi
+
+  delete_chain_jumps "$cmd" "$chain"
+  $cmd -t filter -F "$chain" >/dev/null 2>&1
+  $cmd -t filter -N "$chain" >/dev/null 2>&1
+
+  $cmd -t filter -A "$chain" -m owner --uid-owner $adg_user --gid-owner $adg_group \
+    -j RETURN || return 1
+  dot_add_reject "$cmd" "$chain" tcp tcp-reset || return 1
+  dot_add_reject "$cmd" "$chain" udp "$udp_reject" || return 1
+
+  # Loopback stays reachable so a local DoT proxy keeps working.
+  $cmd -t filter -I OUTPUT 1 '!' -o lo -p tcp --dport 853 -j "$chain" || return 1
+  $cmd -t filter -I OUTPUT 1 '!' -o lo -p udp --dport 853 -j "$chain" || return 1
+
+  log "Applied $chain rules, outbound DoT is refused" "成功应用 $chain 规则，已拒绝出站 DoT"
+}
+
+enable_dot_block() {
+  enable_dot_chain "$iptables_w" "$DOT_CHAIN" "icmp-port-unreachable" || return 1
+  enable_dot_chain "$ip6tables_w" "$DOT_CHAIN6" "icmp6-port-unreachable" || return 1
+}
+
+disable_dot_block() {
+  # disable_filter_chain, not disable_iptables_chain: the latter is hardcoded to
+  # the nat table while this chain lives in filter. Using it silently left the
+  # rules behind, and the leftover check then reported a broken state forever
+  # (caught on device: 12 rules still listed after switching the option off).
+  disable_filter_chain "$iptables_w" "$DOT_CHAIN"
+  disable_filter_chain "$ip6tables_w" "$DOT_CHAIN6"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # SNI hijack (automatic, no configuration)
 #
 # Upstream AdGuard Home cannot block by TLS SNI; the liuzq2002 fork can
@@ -315,7 +403,7 @@ sni_chain_is_complete() {
 
 # Removes every OUTPUT jump to $chain by line number. Deleting by rule spec would
 # need the exact port list a previous run used, and the list may have changed.
-sni_delete_chain_jumps() {
+delete_chain_jumps() {
   local cmd=$1 chain=$2 num
   while :; do
     num=$($cmd -t filter -L OUTPUT -n --line-numbers 2>/dev/null |
@@ -336,7 +424,7 @@ sni_enable_chain() {
     return 0
   fi
 
-  sni_delete_chain_jumps "$cmd" "$chain"
+  delete_chain_jumps "$cmd" "$chain"
   $cmd -t filter -F "$chain" >/dev/null 2>&1
   $cmd -t filter -N "$chain" >/dev/null 2>&1
 
@@ -373,9 +461,9 @@ sni_enable_chain() {
   log "Applied $chain rules (queue $queue)" "成功应用 $chain 规则（队列 $queue）"
 }
 
-sni_disable_chain() {
+disable_filter_chain() {
   local cmd=$1 chain=$2
-  sni_delete_chain_jumps "$cmd" "$chain"
+  delete_chain_jumps "$cmd" "$chain"
   $cmd -t filter -F "$chain" >/dev/null 2>&1
   $cmd -t filter -X "$chain" >/dev/null 2>&1
   return 0
@@ -426,7 +514,7 @@ sni_enable_quic_chain() {
     return 0
   fi
 
-  sni_delete_chain_jumps "$cmd" "$chain"
+  delete_chain_jumps "$cmd" "$chain"
   $cmd -t filter -F "$chain" >/dev/null 2>&1
   $cmd -t filter -N "$chain" >/dev/null 2>&1
 
@@ -456,8 +544,8 @@ sni_enable_quic_chain() {
 }
 
 sni_disable_quic_chains() {
-  sni_disable_chain "$iptables_w" "$SNI_QUIC_CHAIN"
-  sni_disable_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6"
+  disable_filter_chain "$iptables_w" "$SNI_QUIC_CHAIN"
+  disable_filter_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6"
   return 0
 }
 
@@ -481,9 +569,9 @@ enable_sni_hijack() {
   # the fallback conditional on a feature it does not use.
   if [ "$SNI_DROP_QUIC" = 1 ]; then
     sni_enable_quic_chain "$iptables_w" "$SNI_QUIC_CHAIN" "icmp-port-unreachable" $ports ||
-      sni_disable_chain "$iptables_w" "$SNI_QUIC_CHAIN"
+      disable_filter_chain "$iptables_w" "$SNI_QUIC_CHAIN"
     sni_enable_quic_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6" "icmp6-port-unreachable" $ports ||
-      sni_disable_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6"
+      disable_filter_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6"
   fi
 
   if ! sni_kernel_supports "$iptables_w"; then
@@ -495,13 +583,13 @@ enable_sni_hijack() {
   # the working DNS setup down with it.
   if ! sni_enable_chain "$iptables_w" "$SNI_CHAIN" "$queue" $ports; then
     log "Failed to apply SNI rules, rolling back" "SNI 规则应用失败，正在回滚"
-    sni_disable_chain "$iptables_w" "$SNI_CHAIN"
+    disable_filter_chain "$iptables_w" "$SNI_CHAIN"
     return 0
   fi
 
   if sni_kernel_supports "$ip6tables_w"; then
     sni_enable_chain "$ip6tables_w" "$SNI_CHAIN6" "$queue" $ports ||
-      sni_disable_chain "$ip6tables_w" "$SNI_CHAIN6"
+      disable_filter_chain "$ip6tables_w" "$SNI_CHAIN6"
   fi
 
   return 0
@@ -510,8 +598,8 @@ enable_sni_hijack() {
 disable_sni_hijack() {
   # Unconditional: rules left behind after a settings change or an uninstall
   # would silently keep diverting TLS traffic to a queue nobody reads.
-  sni_disable_chain "$iptables_w" "$SNI_CHAIN"
-  sni_disable_chain "$ip6tables_w" "$SNI_CHAIN6"
+  disable_filter_chain "$iptables_w" "$SNI_CHAIN"
+  disable_filter_chain "$ip6tables_w" "$SNI_CHAIN6"
   sni_disable_quic_chains
   return 0
 }
@@ -529,6 +617,15 @@ enable)
     enable_ipv6_iptables || exit 1
   fi
 
+  # Also removes rules left behind by a previous run with the option on, so
+  # flipping block_dot_dns=false heals without a reboot.
+  if [ "$block_dot_dns" = true ]; then
+    log "DoT mode: block (REJECT outbound DNS-over-TLS)" "DoT 模式: block (拒绝出站 DNS-over-TLS)"
+    enable_dot_block || exit 1
+  else
+    disable_dot_block
+  fi
+
   # Last, so a slow queue handshake can never delay getting DNS working.
   enable_sni_hijack
   ;;
@@ -541,6 +638,7 @@ disable)
 
   del_block_ipv6_dns || exit 1
   disable_ipv6_iptables || exit 1
+  disable_dot_block
   ;;
 check)
   # Exit 0 only when the DNS hijack is genuinely in place, so callers can tell
@@ -557,6 +655,17 @@ check)
       $ip6tables_w -t filter -C OUTPUT -j ADGUARD_BLOCK_DNS >/dev/null 2>&1 || exit 1
     elif check_ipv6_nat_support; then
       chain_is_complete "$ip6tables_w" "ADGUARD_REDIRECT_DNS6" || exit 1
+    fi
+
+    # A chain that exists while the option is off is a leftover from when it was
+    # on; report it so ensure() can take it back down within one watchdog tick.
+    if [ "$block_dot_dns" = true ]; then
+      dot_chain_is_complete "$iptables_w" "$DOT_CHAIN" "icmp-port-unreachable" || exit 1
+      if $ip6tables_w -t filter -L "$DOT_CHAIN6" >/dev/null 2>&1; then
+        dot_chain_is_complete "$ip6tables_w" "$DOT_CHAIN6" "icmp6-port-unreachable" || exit 1
+      fi
+    elif $iptables_w -t filter -L "$DOT_CHAIN" >/dev/null 2>&1; then
+      exit 1
     fi
   fi
 

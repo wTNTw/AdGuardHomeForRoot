@@ -12,6 +12,7 @@
 # Keep these values identical to src/settings.conf.
 enable_iptables=${enable_iptables:-true}
 block_ipv6_dns=${block_ipv6_dns:-true}
+block_dot_dns=${block_dot_dns:-false}
 redir_port=${redir_port:-5591}
 startup_timeout=${startup_timeout:-120}
 adg_user=${adg_user:-root}
