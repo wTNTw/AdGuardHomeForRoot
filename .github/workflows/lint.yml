@@ -66,3 +66,9 @@ jobs:
 
       - name: Installer architecture guard tests
         run: bash tests/arch.test.sh
+
+      - name: SNI chain builder tests
+        run: bash tests/iptables.test.sh
+
+      - name: Custom core preservation tests
+        run: bash tests/keep_core.test.sh
