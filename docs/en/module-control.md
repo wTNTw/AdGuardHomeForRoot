@@ -55,3 +55,28 @@ Every time it applies rules, the module reads the `sni_filter` section of `AdGua
 - If the SNI rules are wiped by something else (`iptables -F` from another module, switching VPN apps, …), the watchdog notices the missing rules and rebuilds them.
 
 `check` verifies the SNI chains only while the core actually holds the queue, so running a core without this feature cannot send the watchdog into a needless rebuild loop.
+
+### The two exclusions inside the chain
+
+`AGH_SNI` / `AGH_SNI6` do not simply queue everything on port 443; two rules come first, matching the fork author's deployment notes:
+
+| Rule | Why |
+| --- | --- |
+| `-m owner --uid-owner <adg_user> --gid-owner <adg_group> -j RETURN` | Lets the core's own traffic through. Its DoH upstreams use 443 too, and without this the resolver queues its upstream packets back to itself and waits for its own verdict |
+| `-p tcp --dport <port> --tcp-flags ALL ACK -j RETURN` | Lets pure ACKs through. They carry no payload, so the SNI filter has nothing to parse; measured on a phone, about 75% of the packets on 443 were pure ACKs |
+
+Only then comes `--connbytes 0:20000` + `NFQUEUE`: segments with a payload, from the first 20 KB of each connection, go to userspace. The `connbytes` limit is deliberate - without it every data segment of a long-lived connection would be queued (a 10 MB download is roughly 7000 packets).
+
+### `sni_filter.drop_quic`
+
+QUIC encrypts the server name, so the core offers `drop_quic`. **The field is descriptive on the core side** (it logs that the operator's script decides), so dropping the packets is this module's job: when it is `true` the module creates `AGH_SNI_QUIC` / `AGH_SNI_QUIC6` and `REJECT`s UDP on the inspected ports (`icmp-port-unreachable` and `icmp6-port-unreachable` respectively, with a `DROP` fallback when the kernel lacks the type), so clients fall back to TCP quickly. Setting it back to `false` removes the rules again.
+
+> `REJECT` rather than `DROP`: a dropped datagram makes the client wait out its QUIC timeout before retrying over TCP, which reads as a stalled page load.
+
+### Changing `sni_filter` needs a core restart
+
+`tool.sh reload` only re-applies the iptables rules; it does **not** restart the core. After changing `ports` or `queue_num` use `tool.sh stop` + `tool.sh start`, otherwise the queue is still bound with the old parameters and `reload` makes it look as if the change took effect.
+
+### A self-built or swapped-in core survives upgrades
+
+If `bin/AdGuardHome` is self-built or was replaced (for example with the SNI fork), set `keep_custom_core` to `true` in `settings.conf` and module upgrades will leave that file alone (see the [settings.config reference](configuration.md#3-settingsconf-reference)). It defaults to `false`, i.e. follow the binary shipped with the module.

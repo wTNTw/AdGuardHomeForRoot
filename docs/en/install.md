@@ -28,6 +28,8 @@ Install the new zip over the existing module in your root manager. Because the m
 
 > **armv7 users**: the update check can only name one package, so each architecture has its own update channel (arm64 → `version.json`, armv7 → `version-armv7.json`). An armv7 module installed by an older version points at the arm64 channel, so install `AdGuardHomeForRoot_armv7.zip` by hand once to switch over. Until then the "update" button downloads the arm64 package, which the installer rejects with the name of the build to download instead.
 
+> **If you replaced the core**: an upgrade re-extracts the `bin/AdGuardHome` shipped with the module. Set `keep_custom_core` to `true` in `settings.conf` first (for example when running the SNI fork) and the upgrade will leave that file alone.
+
 ## Uninstall
 
 When the module is removed in your root manager, the uninstall script first stops the core, removes every iptables rule and terminates the background helpers, and only then deletes the `/data/adb/agh` directory, **including the AdGuardHome configuration, filter rules and all logs**. Back it up first if you want to keep them.

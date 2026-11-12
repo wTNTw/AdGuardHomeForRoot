@@ -54,4 +54,29 @@ rm /data/adb/modules/AdGuardHome/disable
 - 核心不支持（官方版 AdGuardHome，YAML 里没有 `sni_filter`）：模块只做 DNS 劫持，日志里记一行“跳过 SNI 劫持”，不会报错。
 - SNI 规则被外部清空（例如其他模块执行 `iptables -F`、VPN 应用切换）时，守护进程会发现规则缺失并按原样重建。
 
+### 链内的两条放行规则
+
+`AGH_SNI`/`AGH_SNI6` 不是简单地把 443 端口全部送进队列，链里还有两条前置规则（与核心作者的部署说明一致）：
+
+| 规则 | 作用 |
+| --- | --- |
+| `-m owner --uid-owner <adg_user> --gid-owner <adg_group> -j RETURN` | 放行核心自身的流量。核心的 DoH 上游也走 443，不放行就会把上游包排回核心自己的队列，形成自等 |
+| `-p tcp --dport <port> --tcp-flags ALL ACK -j RETURN` | 放行纯 ACK。纯 ACK 不携带载荷，SNI 过滤器没有东西可解析；实测手机侧约 75% 的 443 包属于此种 |
+
+之后才是 `--connbytes 0:20000` + `NFQUEUE`：只把连接前 20 KB 内、带载荷的数据段交给用户态。`connbytes` 上限是刻意保留的，若不是这样，长连接的每个数据段都会进队列（下载 10 MB 约 7000 个包）。
+
+### `sni_filter.drop_quic`
+
+QUIC 的服务器名是加密的，无法解析，所以核心提供了 `drop_quic`。**该字段在核心侧只是描述性的**（核心日志会写「由运维脚本决定」），真正丢包需要模块来做：设为 `true` 时模块会创建 `AGH_SNI_QUIC`/`AGH_SNI_QUIC6`，对被检查端口的 UDP 直接 `REJECT`（双栈分别用 `icmp-port-unreachable` / `icmp6-port-unreachable`，内核不支持时回退 `DROP`），让客户端尽快回退到 TCP；改回 `false` 后规则自动拆除。
+
+> 用 `REJECT` 而不是 `DROP`：被 `DROP` 的 UDP 包会让客户端等完 QUIC 超时才回退到 TCP，表现为网页卡顿。
+
 `check` 只在核心确实占用了队列时才校验 SNI 链，因此换成不支持该特性的核心不会触发无意义的重建循环。
+
+### 修改 `sni_filter` 后要重启核心
+
+`tool.sh reload` 只重新应用 iptables 规则，**不会重启核心进程**。改 `sni_filter` 的 `ports`/`queue_num` 后请用 `tool.sh stop` + `tool.sh start`，否则队列仍按旧配置绑定，`reload` 会让你误以为已经生效。
+
+### 自编译/换装的核心不会被升级覆盖
+
+如果 `bin/AdGuardHome` 是自行编译或换装的（例如带 SNI 过滤的核心），把 `settings.conf` 中的 `keep_custom_core` 设为 `true`，升级模块时就会跳过该文件（见[配置](configuration.md#3-settingsconf-参数表)）。默认是 `false`，即跟随模块自带的二进制。

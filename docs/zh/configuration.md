@@ -42,6 +42,7 @@
 | `ignore_src_list` | 空 | 需要绕过 iptables 的**源**地址列表（空格分隔），例如代理应用 TUN 虚拟网卡的地址，详见 [常见问题](faq.md) |
 | `timezone` | `Asia/Shanghai` | 传给 AdGuardHome 的时区配置（同时影响 `history.log` 的时间戳） |
 | `watchdog_interval` | `60` | 看门狗检查间隔（秒），用于在 DNS 劫持意外丢失时自动恢复；设为 `0` 关闭看门狗 |
+| `keep_custom_core` | `false` | 升级模块时是否保留自定义的 `bin/AdGuardHome`（自编译或换装的 SNI 版核心）。设为 `true` 时升级不再覆盖该文件，详见 [模块控制](module-control.md) |
 
 > 升级时模块会保留旧的 `settings.conf`，因此新版本才加入的参数（例如 `startup_timeout`、`watchdog_interval`）可能在文件中不存在。缺失时脚本会使用上表的默认值，不必手动补齐。
 

@@ -64,6 +64,8 @@ Linux / macOS（需要 `curl` 或 `wget`、`tar`，以及 `zip`、`7z`/`7za`、`
 | --- | --- |
 | `node tests/webui.test.js` | 用仿 DOM + 假 KSU 桥直接执行真实 `webroot/assets/index.js`：日志转义与高亮、语言切换不清空日志、保存命令的生成（缺键追加、元字符过滤、端口校验）、`tool.sh reload` 调用、元素 id 与 HTML 的交叉校验 |
 | `bash tests/arch.test.sh` | 从 `customize.sh` 原样抽出的架构校验函数：错架构安装包必须被拒，非 ELF 载荷不得误判 |
+| `bash tests/iptables.test.sh` | 桩替换 iptables，断言 `AGH_SNI`/`AGH_SNI6` 链的内容与顺序（owner 放行 → 纯 ACK 放行 → NFQUEUE）、`drop_quic` 生成的 UDP 拒绝规则，以及 `disable` 会拆掉全部自定义链 |
+| `bash tests/keep_core.test.sh` | `keep_custom_core=true` 时升级不会覆盖 `bin/AdGuardHome`，其他文件照常更新 |
 | `python3 tests/check_i18n.py` | `en.json` / `zh.json` 键集合一致，且界面引用到的键都存在 |
 | `python3 tests/check_version.py` | `version.json` 与 `module.prop` 一致；在 tag 构建下还要求 tag 等于版本号 |
 

@@ -42,6 +42,7 @@ The module configuration file is `/data/adb/agh/settings.conf`. You can edit it 
 | `ignore_src_list` | empty | **Source** addresses to bypass (space separated), for example a proxy app's TUN interface address, see [FAQ](faq.md) |
 | `timezone` | `Asia/Shanghai` | Timezone passed to AdGuardHome (also drives the `history.log` timestamps) |
 | `watchdog_interval` | `60` | Watchdog interval in seconds, used to repair a lost DNS hijack automatically; set to `0` to disable it |
+| `keep_custom_core` | `false` | Keep a custom `bin/AdGuardHome` (self-built, or the SNI fork swapped in) across module upgrades. When `true` the upgrade leaves that file alone, see [Module control](module-control.md) |
 
 > Upgrades keep your existing `settings.conf`, so parameters added by a later version (for example `startup_timeout` or `watchdog_interval`) may be missing from it. The scripts fall back to the defaults above, so there is no need to add them by hand.
 

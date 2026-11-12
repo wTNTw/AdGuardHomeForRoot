@@ -64,6 +64,8 @@ Everything in `tests/` runs offline: no device, no network.
 | --- | --- |
 | `node tests/webui.test.js` | Executes the real `webroot/assets/index.js` against a hand-rolled DOM and a fake KSU bridge: log escaping and highlighting, the log surviving a language switch, the generated save command (appending missing keys, stripping shell metacharacters, rejecting a bad port), the `tool.sh reload` call, and that every id the script looks up exists in the markup |
 | `bash tests/arch.test.sh` | The architecture guard lifted verbatim out of `customize.sh`: a package built for another architecture must be rejected, a non-ELF payload must not be judged |
+| `bash tests/iptables.test.sh` | iptables is stubbed out; asserts the content and order of the `AGH_SNI` / `AGH_SNI6` rules (owner bypass, then pure ACKs, then NFQUEUE), the UDP reject rules `drop_quic` produces, and that `disable` removes every chain the module owns |
+| `bash tests/keep_core.test.sh` | With `keep_custom_core=true` an upgrade leaves `bin/AdGuardHome` alone while the rest of the package is still applied |
 | `python3 tests/check_i18n.py` | `en.json` / `zh.json` carry the same keys and every key the UI references exists |
 | `python3 tests/check_version.py` | `version.json` and `module.prop` agree; on a tag build the tag must equal the version |
 
