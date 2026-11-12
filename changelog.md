@@ -1,7 +1,7 @@
 # Changelog
 
-- 新增 `block_dot_dns`（默认 `false`）：开启后拒绝出站 DNS-over-TLS / DoQ（TCP/UDP `853`），把应用从加密 DNS 挤回被劫持的 53 端口；AdGuardHome 自身与回环地址不受影响（它的上游可能是 `tls://`）。**开启前必须关闭「私人 DNS」**，否则设备会失去 DNS
-- New `block_dot_dns` (off by default): refuses outbound DNS-over-TLS / DoQ (TCP/UDP `853`) so apps fall back to the hijacked port 53, while AdGuardHome itself and loopback stay exempt (its own upstream may be `tls://`). **Turn Private DNS off before enabling it**, otherwise the device loses DNS
+- 新增 `block_dot_dns`（默认 `false`）：开启后拒绝出站 DNS-over-TLS / DoQ（TCP/UDP `853`），把应用从加密 DNS 挤回被劫持的 53 端口。豁免按凭据生效：以模块 `adg_user:adg_group`（默认 `root:net_raw`）运行的所有进程都不受影响（含 AdGuardHome 自身与同样身份启动的其它解析器），回环地址也排除在外。**开启前必须关闭「私人 DNS」**，否则设备会失去 DNS
+- New `block_dot_dns` (off by default): refuses outbound DNS-over-TLS / DoQ (TCP/UDP `853`) so apps fall back to the hijacked port 53. The exemption is by credential: everything running as the module's `adg_user:adg_group` (default `root:net_raw`) is untouched (AdGuardHome itself and any other resolver started the same way), and loopback is excluded too. **Turn Private DNS off before enabling it**, otherwise the device loses DNS
 - 该选项的规则会随开关自动建立/拆除，关掉后下一次看门狗检查就会把残留链清掉，无需重启
 - Its rules are installed and removed with the switch, and a leftover chain is cleaned up by the next watchdog tick after turning it off, no reboot needed
 - 适配 SNI 版核心（`liuzq2002/AdguardHome-Mod`）的入队约定：`AGH_SNI`/`AGH_SNI6` 链现在先放行核心自身流量（否则它的 DoH 上游会被排回自己的队列），再放行纯 ACK，只有带载荷的数据段才进 NFQUEUE。实测手机侧 443 端口约 75% 的包不再进入用户态（`owner 400 / ACK 351 / NFQUEUE 256`）

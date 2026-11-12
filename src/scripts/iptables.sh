@@ -158,8 +158,12 @@ disable_ipv6_iptables() {
 # lose DNS instead of falling back. The docs say to turn Private DNS off anyway;
 # this setting just makes forgetting it visible.
 #
-# The resolver's own traffic is exempted: its upstream may legitimately be a DoT
-# server (tls://1.1.1.1), and blocking that would take DNS down with it.
+# The exemption is by credential, not by purpose: every process started with the
+# module's adg_user:adg_group is left alone. That covers the core itself (its
+# upstream may be a DoT server, tls://1.1.1.1) and any other resolver sharing that
+# identity - measured on the test phone, a second resolver module running as
+# root:net_raw kept using tls://dns.google untouched while app traffic was
+# refused. Loopback is excluded at the jump as well, so a local DoT proxy works.
 #
 # REJECT rather than DROP: a refused SYN makes the client fall back immediately, a
 # dropped one leaves it waiting out the connect timeout.
