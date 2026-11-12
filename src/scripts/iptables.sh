@@ -160,19 +160,38 @@ disable_ipv6_iptables() {
 # the running core: if its config declares sni_filter AND it has actually bound
 # the queue, install the rules; otherwise stay completely out of the way, which
 # is exactly today's behaviour for the upstream binary.
+#
+# The chain itself is shaped by what the fork's filter can digest. Two exclusions
+# matter, both taken from the fork's own deployment notes:
+#
+#   * the core's own TLS. Its DoH upstreams live on 443, so without an owner
+#     RETURN the resolver queues its own upstream traffic back to itself and
+#     waits for its own verdict before it can resolve anything.
+#   * pure ACKs. They carry no payload, so the filter has nothing to parse; on the
+#     test phone 3416 of 4452 packets on 443 were ACKs (about 77%) and never
+#     needed to leave the kernel.
+#
+# sni_filter.drop_quic is descriptive on the core side - it logs "the operator's
+# script decides" and installs nothing - so rejecting UDP on the inspected ports
+# is also this script's job, see the QUIC section below.
 # ---------------------------------------------------------------------------
 
 SNI_CHAIN="AGH_SNI"
 SNI_CHAIN6="AGH_SNI6"
+SNI_QUIC_CHAIN="AGH_SNI_QUIC"
+SNI_QUIC_CHAIN6="AGH_SNI_QUIC6"
 SNI_YAML="$BIN_DIR/AdGuardHome.yaml"
 # How much of each connection is inspected. Only the ClientHello matters, so a
 # small window keeps the cost near zero while still covering a fragmented hello.
 SNI_CONNBYTES="0:20000"
+# Overridable so tests/iptables.test.sh can run the chain builder without a
+# kernel queue; production never sets it.
+SNI_QUEUE_FILE="${SNI_QUEUE_FILE:-/proc/net/netfilter/nfnetlink_queue}"
 
-# Prints "<queue> <port> <port> ..." for the running core, or returns non-zero
-# when the core has no SNI filter at all. sni_filter.enabled may legitimately be
-# false while strong mode keeps the filter alive, so it is only a hint; the bound
-# queue below is the actual proof.
+# Prints "<queue> <drop_quic 0|1> <port> <port> ..." for the running core, or
+# returns non-zero when the core has no SNI filter at all. sni_filter.enabled may
+# legitimately be false while strong mode keeps the filter alive, so it is only a
+# hint; the bound queue below is the actual proof.
 sni_params() {
   [ -r "$SNI_YAML" ] || return 1
 
@@ -181,6 +200,7 @@ sni_params() {
     /^[a-zA-Z_]/                { inf = 0 }
     !inf                        { next }
     /^[[:space:]]*queue_num:/   { q = $2; next }
+    /^[[:space:]]*drop_quic:/   { d = $2; next }
     /^[[:space:]]*ports:/       {
       v = $0
       sub(/.*ports:[[:space:]]*/, "", v)
@@ -196,12 +216,16 @@ sni_params() {
       gsub(/[[:space:]]+/, " ", p)
       sub(/^ /, "", p)
       sub(/ $/, "", p)
-      print q " " p
+      # drop_quic is descriptive on the core side: it logs that the operator
+      # script decides and installs nothing itself, so it is read here.
+      if (d == "true") d = 1; else d = 0
+      print q " " d " " p
     }
   ' "$SNI_YAML" 2>/dev/null
 }
 
-# Loads SNI_QUEUE / SNI_PORTS, failing when the core has no SNI filter.
+# Loads SNI_QUEUE / SNI_DROP_QUIC / SNI_PORTS, failing when the core has no SNI
+# filter.
 #
 # Splitting with "set --" instead of ${var%%...} on purpose: this device's
 # /system/bin/sh is mksh, which reads a bare "|" inside a ${...} pattern as an
@@ -213,7 +237,8 @@ sni_load() {
   info=$(sni_params) || return 1
   set -- $info
   SNI_QUEUE=$1
-  shift
+  SNI_DROP_QUIC=$2
+  shift 2
   SNI_PORTS="$*"
   [ -n "$SNI_QUEUE" ] && [ -n "$SNI_PORTS" ] || return 1
   return 0
@@ -227,9 +252,9 @@ sni_queue_bound() {
   local pid
   pid=$(cat "$PID_FILE" 2>/dev/null)
   [ -n "$pid" ] || return 1
-  [ -r /proc/net/netfilter/nfnetlink_queue ] || return 1
+  [ -r "$SNI_QUEUE_FILE" ] || return 1
   awk -v q="$1" -v p="$pid" '$1 == q && $2 == p { f = 1 } END { exit !f }' \
-    /proc/net/netfilter/nfnetlink_queue 2>/dev/null
+    "$SNI_QUEUE_FILE" 2>/dev/null
 }
 
 # The core binds the queue a few moments after it starts, so give it a window
@@ -265,7 +290,20 @@ sni_chain_is_complete() {
   shift 3
   local port
 
+  # The resolver's own TLS must never be queued back to itself: a DoH upstream on
+  # port 443 would otherwise make the core wait for its own verdict before it can
+  # resolve anything. Upstream's module carries the same RETURN rule.
+  $cmd -t filter -C "$chain" -m owner --uid-owner $adg_user --gid-owner $adg_group \
+    -j RETURN >/dev/null 2>&1 || return 1
+
   for port in "$@"; do
+    # Pure ACKs carry no payload, so the core has nothing to parse. Returning them
+    # before the queue keeps the majority of the packets out of userspace (measured
+    # on a phone: 3416 ACKs returned against 1036 queued, about 77%). The rule has
+    # to be verified here as well, otherwise a chain that only misses this RETURN
+    # looks complete and never gets it.
+    $cmd -t filter -C "$chain" -p tcp --dport "$port" --tcp-flags ALL ACK \
+      -j RETURN >/dev/null 2>&1 || return 1
     $cmd -t filter -C "$chain" -p tcp --dport "$port" -m connbytes \
       --connbytes "$SNI_CONNBYTES" --connbytes-dir original --connbytes-mode bytes \
       -j NFQUEUE --queue-num "$queue" --queue-bypass >/dev/null 2>&1 || return 1
@@ -302,6 +340,20 @@ sni_enable_chain() {
   $cmd -t filter -F "$chain" >/dev/null 2>&1
   $cmd -t filter -N "$chain" >/dev/null 2>&1
 
+  # Order matters and is mirrored by sni_chain_is_complete above: skip our own
+  # resolver, then skip pure ACKs, and only then send what is left to the queue.
+  $cmd -t filter -A "$chain" -m owner --uid-owner $adg_user --gid-owner $adg_group \
+    -j RETURN || return 1
+
+  for port in "$@"; do
+    $cmd -t filter -A "$chain" -p tcp --dport "$port" --tcp-flags ALL ACK \
+      -j RETURN || return 1
+  done
+
+  # connbytes stays on purpose: upstream's module queues every data segment of a
+  # long-lived connection (a 10 MB download is ~7000 packets), while the SNI filter
+  # only ever looks at the ClientHello. Both limits together are the cheapest
+  # combination.
   for port in "$@"; do
     $cmd -t filter -A "$chain" -p tcp --dport "$port" -m connbytes \
       --connbytes "$SNI_CONNBYTES" --connbytes-dir original --connbytes-mode bytes \
@@ -329,6 +381,86 @@ sni_disable_chain() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# QUIC fallback (sni_filter.drop_quic)
+#
+# QUIC encrypts the server name, so a QUIC connection can never be inspected. The
+# core documents the setting as descriptive - it logs "the operator's script
+# decides" and installs no netfilter rules itself - so rejecting UDP on the
+# inspected ports is our job, and without it the setting silently does nothing.
+#
+# REJECT rather than DROP, for the same reason the IPv6 DNS blocking rejects: a
+# dropped datagram leaves the client waiting out its timeout before it falls back
+# to TCP, which shows up as a stalled page load.
+# ---------------------------------------------------------------------------
+
+sni_quic_chain_is_complete() {
+  local cmd=$1 chain=$2 reject=$3
+  shift 3
+  local port
+
+  $cmd -t filter -C "$chain" -m owner --uid-owner $adg_user --gid-owner $adg_group \
+    -j RETURN >/dev/null 2>&1 || return 1
+
+  for port in "$@"; do
+    # Either shape counts: REJECT when the kernel has the type, DROP as the
+    # fallback. Accepting both keeps this check free of a probe chain, which the
+    # watchdog would otherwise create every minute.
+    if ! $cmd -t filter -C "$chain" -p udp --dport "$port" -j REJECT --reject-with "$reject" >/dev/null 2>&1 &&
+      ! $cmd -t filter -C "$chain" -p udp --dport "$port" -j DROP >/dev/null 2>&1; then
+      return 1
+    fi
+    $cmd -t filter -C OUTPUT '!' -o lo -p udp --dport "$port" -j "$chain" >/dev/null 2>&1 || return 1
+  done
+
+  return 0
+}
+
+sni_enable_quic_chain() {
+  local cmd=$1 chain=$2 reject=$3
+  shift 3
+  local port
+
+  if sni_quic_chain_is_complete "$cmd" "$chain" "$reject" "$@"; then
+    log "$chain chain already exists" "$chain 链已经存在"
+    return 0
+  fi
+
+  sni_delete_chain_jumps "$cmd" "$chain"
+  $cmd -t filter -F "$chain" >/dev/null 2>&1
+  $cmd -t filter -N "$chain" >/dev/null 2>&1
+
+  $cmd -t filter -A "$chain" -m owner --uid-owner $adg_user --gid-owner $adg_group \
+    -j RETURN || return 1
+
+  # One rule per port: -m multiport is missing on plenty of Android kernels, and a
+  # rule that fails to load is invisible except as "QUIC still works".
+  #
+  # The target is spelled out here rather than passed as one string: `-j "REJECT
+  # --reject-with icmp-port-unreachable"` is a single argument to iptables, the
+  # rule never loads, and the fallback below then silently degrades every client
+  # to waiting out its QUIC timeout.
+  for port in "$@"; do
+    if ! $cmd -t filter -A "$chain" -p udp --dport "$port" -j REJECT --reject-with "$reject" 2>/dev/null; then
+      log "REJECT --reject-with $reject unavailable, falling back to DROP on udp/$port" \
+        "REJECT --reject-with $reject 不可用，udp/$port 回退到 DROP"
+      $cmd -t filter -A "$chain" -p udp --dport "$port" -j DROP || return 1
+    fi
+  done
+
+  for port in "$@"; do
+    $cmd -t filter -I OUTPUT 1 '!' -o lo -p udp --dport "$port" -j "$chain" || return 1
+  done
+
+  log "Applied $chain rules, UDP to $* is rejected" "成功应用 $chain 规则，已拒绝到 $* 的 UDP 流量"
+}
+
+sni_disable_quic_chains() {
+  sni_disable_chain "$iptables_w" "$SNI_QUIC_CHAIN"
+  sni_disable_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6"
+  return 0
+}
+
 enable_sni_hijack() {
   local queue ports
 
@@ -343,6 +475,15 @@ enable_sni_hijack() {
   if ! sni_queue_bound_wait "$queue"; then
     log "SNI filter configured but queue $queue is not bound, skipping" "配置了 SNI 过滤但内核未绑定队列 $queue，跳过"
     return 0
+  fi
+
+  # QUIC first: it needs no queue, and the queue probe below would otherwise make
+  # the fallback conditional on a feature it does not use.
+  if [ "$SNI_DROP_QUIC" = 1 ]; then
+    sni_enable_quic_chain "$iptables_w" "$SNI_QUIC_CHAIN" "icmp-port-unreachable" $ports ||
+      sni_disable_chain "$iptables_w" "$SNI_QUIC_CHAIN"
+    sni_enable_quic_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6" "icmp6-port-unreachable" $ports ||
+      sni_disable_chain "$ip6tables_w" "$SNI_QUIC_CHAIN6"
   fi
 
   if ! sni_kernel_supports "$iptables_w"; then
@@ -371,6 +512,7 @@ disable_sni_hijack() {
   # would silently keep diverting TLS traffic to a queue nobody reads.
   sni_disable_chain "$iptables_w" "$SNI_CHAIN"
   sni_disable_chain "$ip6tables_w" "$SNI_CHAIN6"
+  sni_disable_quic_chains
   return 0
 }
 
@@ -422,6 +564,15 @@ check)
   # SNI rules are not supposed to exist and the watchdog has nothing to repair -
   # otherwise it would rebuild them forever.
   if sni_load && sni_queue_bound "$SNI_QUEUE"; then
+    # The QUIC fallback does not depend on the queue, only on the setting.
+    if [ "$SNI_DROP_QUIC" = 1 ]; then
+      sni_quic_chain_is_complete "$iptables_w" "$SNI_QUIC_CHAIN" \
+        "icmp-port-unreachable" $SNI_PORTS || exit 1
+      if $ip6tables_w -t filter -L "$SNI_QUIC_CHAIN6" >/dev/null 2>&1; then
+        sni_quic_chain_is_complete "$ip6tables_w" "$SNI_QUIC_CHAIN6" \
+          "icmp6-port-unreachable" $SNI_PORTS || exit 1
+      fi
+    fi
     sni_chain_is_complete "$iptables_w" "$SNI_CHAIN" "$SNI_QUEUE" $SNI_PORTS || exit 1
     if $ip6tables_w -t filter -L "$SNI_CHAIN6" >/dev/null 2>&1; then
       sni_chain_is_complete "$ip6tables_w" "$SNI_CHAIN6" "$SNI_QUEUE" $SNI_PORTS || exit 1
